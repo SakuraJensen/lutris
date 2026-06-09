@@ -160,7 +160,7 @@ class StoreItem:
         services = [(service, lambda: self.slug)]
 
         game_service_name = self._game_data.get("service")
-        game_service_id = self._game_data.get("service_id")
+        game_service_id = self._game_data.get("service_id") or self._game_data.get("appid")
 
         if game_service_name and game_service_id and game_service_name in SERVICES:
 

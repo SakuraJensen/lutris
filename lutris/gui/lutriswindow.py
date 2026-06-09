@@ -130,6 +130,7 @@ class LutrisWindow(Gtk.ApplicationWindow, DialogLaunchUIDelegate, DialogInstallU
         self.window_size = (width, height)
         self.maximized = settings.read_setting("maximized") == "True"
         self.service = None
+        self._all_sources_groups = {}
         self.search_timer_task = COMPLETED_IDLE_TASK
         self.filters = self.load_filters()
         self.game_search = None
@@ -682,6 +683,85 @@ class LutrisWindow(Gtk.ApplicationWindow, DialogLaunchUIDelegate, DialogInstallU
             ]
         )
 
+    @staticmethod
+    def get_all_sources_dedupe_key(game):
+        """Return the deduplication key for an All Sources entry."""
+        return game.get("lutris_slug") or game.get("slug") or game.get("name", "").casefold().strip()
+
+    @staticmethod
+    def get_all_sources_source_priority(service_id):
+        """Return the preferred display/install priority for a service."""
+        priorities = {
+            "steam": 0,
+            "gog": 1,
+            "egs": 2,
+            "steamwindows": 3,
+            "amazon": 4,
+            "ubisoft": 5,
+            "ea_app": 6,
+            "itchio": 7,
+            "steamfamily": 8,
+        }
+        return priorities.get(service_id, 50)
+
+    def get_all_sources_primary_game(self, group, lutris_games):
+        """Pick the best row to represent a deduplicated All Sources group."""
+
+        def sort_key(game):
+            installed_game = lutris_games.get((game["service"], game["appid"]))
+            installed = bool(installed_game and installed_game.get("installed"))
+            return (
+                not installed,
+                self.get_all_sources_source_priority(game["service"]),
+                game.get("name", ""),
+            )
+
+        return sorted(group, key=sort_key)[0]
+
+    def get_all_service_games(self):
+        """Return deduplicated games from all enabled services."""
+        service_games = []
+        for game in ServiceGameCollection.get_service_games():
+            game = dict(game)
+            game["service_id"] = game["appid"]
+            service_games.append(game)
+
+        lutris_games = {
+            (game["service"], game["service_id"]): game
+            for game in games_db.get_games()
+            if game.get("service") and game.get("service_id")
+        }
+
+        grouped_games = {}
+        for game in service_games:
+            key = self.get_all_sources_dedupe_key(game)
+            grouped_games.setdefault(key, []).append(game)
+
+        self._all_sources_groups = {}
+        games = []
+
+        for key, group in grouped_games.items():
+            group_id = f"all_sources:{key}"
+
+            primary = self.get_all_sources_primary_game(group, lutris_games)
+            primary = dict(primary)
+            primary["id"] = group_id
+            primary["service_id"] = primary["appid"]
+
+            self._all_sources_groups[group_id] = group
+
+            games.append(
+                self.combine_games(
+                    primary,
+                    lutris_games.get((primary["service"], primary["appid"])),
+                )
+            )
+
+        return self.apply_view_sort(
+            games,
+            lambda game: lutris_games.get((game["service"], game["appid"])) or game,
+        )
+
     def get_games_from_filters(self):
         service_id = self.filters.get("service")
         if service_id in services.SERVICES:
@@ -689,6 +769,10 @@ class LutrisWindow(Gtk.ApplicationWindow, DialogLaunchUIDelegate, DialogInstallU
                 self.show_empty_label()
                 return []
             return self.get_service_games(service_id)
+
+        if self.filters.get("dynamic_category") == "all_sources":
+            return self.get_all_service_games()
+
         if self.filters.get("dynamic_category") in self.dynamic_categories_game_factories:
             return self.dynamic_categories_game_factories[self.filters["dynamic_category"]]()
 
@@ -1360,13 +1444,31 @@ class LutrisWindow(Gtk.ApplicationWindow, DialogLaunchUIDelegate, DialogInstallU
 
         games = []
         for game_id in game_ids:
-            if self.service:
+            if self.filters.get("dynamic_category") == "all_sources":
+                group = self._all_sources_groups.get(game_id)
+                if group:
+                    lutris_games = {
+                        (game["service"], game["service_id"]): game
+                        for game in games_db.get_games()
+                        if game.get("service") and game.get("service_id")
+                    }
+
+                    service_game = self.get_all_sources_primary_game(group, lutris_games)
+                    installed_game = lutris_games.get((service_game["service"], service_game["appid"]))
+
+                    if installed_game and installed_game.get("installed"):
+                        game = installed_game
+                    else:
+                        game = dict(service_game)
+                        game["service_id"] = game["appid"]
+                        game = self.combine_games(game, installed_game)
+                else:
+                    game = None
+            elif self.service:
                 game = ServiceGameCollection.get_game(self.service.id, game_id)
             else:
                 game = games_db.get_game_by_field(game_id, "id")
 
-            # There can be no game found if you are removing a game; it will
-            # still have a selected icon in the UI just long enough to get here.
             if game:
                 games.append(game)
 
@@ -1482,6 +1584,53 @@ class LutrisWindow(Gtk.ApplicationWindow, DialogLaunchUIDelegate, DialogInstallU
 
     def on_game_activated(self, _view, game_id):
         """Handles view activations (double click, enter press)"""
+        if self.filters.get("dynamic_category") == "all_sources":
+            self.activate_all_sources_game(game_id)
+            return
+
+        if self.service:
+            logger.debug("Looking up %s game %s", self.service.id, game_id)
+            db_game = games_db.get_game_for_service(self.service.id, game_id)
+
+            if db_game and db_game["installed"]:
+                game_id = db_game["id"]
+            else:
+                game_id = self.service.install_by_id(game_id)
+
+        if game_id:
+            game = Game(game_id)
+            if game.is_installed:
+                game.launch(launch_ui_delegate=self)
+            else:
+                game.install(launch_ui_delegate=self)
+
+    def activate_all_sources_game(self, game_id):
+        """Launch or install a game from an All Sources deduplicated row."""
+        group = self._all_sources_groups.get(game_id)
+
+        if not group:
+            service_games = ServiceGameCollection.get_service_games(filters={"id": game_id})
+            group = service_games
+
+        if not group:
+            logger.error("Unable to find All Sources game with id %s", game_id)
+            return
+
+        lutris_games = {
+            (game["service"], game["service_id"]): game
+            for game in games_db.get_games()
+            if game.get("service") and game.get("service_id")
+        }
+
+        service_game = self.get_all_sources_primary_game(group, lutris_games)
+        service_id = service_game["service"]
+        appid = service_game["appid"]
+    def on_game_activated(self, _view, game_id):
+        """Handles view activations (double click, enter press)"""
+        if self.filters.get("dynamic_category") == "all_sources":
+            self.activate_all_sources_game(game_id)
+            return
+
         if self.service:
             logger.debug("Looking up %s game %s", self.service.id, game_id)
             db_game = games_db.get_game_for_service(self.service.id, game_id)

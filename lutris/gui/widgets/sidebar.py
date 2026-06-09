@@ -560,6 +560,15 @@ class LutrisSidebar(Gtk.ListBox):
 
         self.add(
             SidebarRow(
+                "all_sources",
+                "dynamic_category",
+                _("All Sources"),
+                self.get_sidebar_icon("applications-games-symbolic"),
+            )
+        )
+
+        self.add(
+            SidebarRow(
                 "recent",
                 "dynamic_category",
                 _("Recent"),
