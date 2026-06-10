@@ -1,3 +1,7 @@
+Sakura’s Lutris Fork
+
+This branch contains experimental features and fixes I personally use.  This is not the official Lutris build.
+
 ******
 Lutris
 ******
