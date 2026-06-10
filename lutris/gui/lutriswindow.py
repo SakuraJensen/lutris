@@ -131,6 +131,7 @@ class LutrisWindow(Gtk.ApplicationWindow, DialogLaunchUIDelegate, DialogInstallU
         self.maximized = settings.read_setting("maximized") == "True"
         self.service = None
         self._all_sources_groups = {}
+        self._all_sources_selected_sources = {}
         self.search_timer_task = COMPLETED_IDLE_TASK
         self.filters = self.load_filters()
         self.game_search = None
@@ -718,6 +719,25 @@ class LutrisWindow(Gtk.ApplicationWindow, DialogLaunchUIDelegate, DialogInstallU
 
         return sorted(group, key=sort_key)[0]
 
+    def get_all_sources_selected_game(self, group_id, group, lutris_games):
+        """Return the currently selected source game for an All Sources group."""
+        selected = self._all_sources_selected_sources.get(group_id)
+
+        if selected:
+            selected_service, selected_appid = selected
+            for game in group:
+                if game["service"] == selected_service and game["appid"] == selected_appid:
+                    return game
+
+        return self.get_all_sources_primary_game(group, lutris_games)
+
+    def set_all_sources_selected_game(self, group_id, service_id, appid):
+        """Remember the selected source for an All Sources group."""
+        self._all_sources_selected_sources[group_id] = (service_id, appid)
+
+        selected = self.current_view.get_selected()
+        self.on_game_selection_changed(self.current_view, selected)
+
     def get_all_service_games(self):
         """Return deduplicated games from all enabled services."""
         service_games = []
@@ -842,14 +862,17 @@ class LutrisWindow(Gtk.ApplicationWindow, DialogLaunchUIDelegate, DialogInstallU
             if len(games) == 1 and games[0]:
                 self.game_bar = GameBar(games[0], self.application, self)
                 self.revealer_box.pack_start(self.game_bar, True, True, 0)
+                self.game_bar.show_all()
             else:
                 self.game_bar = None
+
         elif self.game_bar:
             # The game bar can't be destroyed here because the game gets unselected on Wayland
             # whenever the game bar is interacted with. Instead, we keep the current game bar open
             # when the game gets unselected, which is somewhat closer to what the intended behavior
             # should be anyway. Might require closing the game bar manually in some cases.
             pass
+
         if self.revealer_box.get_children():
             self.game_revealer.set_reveal_child(True)
         else:
@@ -1453,15 +1476,19 @@ class LutrisWindow(Gtk.ApplicationWindow, DialogLaunchUIDelegate, DialogInstallU
                         if game.get("service") and game.get("service_id")
                     }
 
-                    service_game = self.get_all_sources_primary_game(group, lutris_games)
+                    service_game = self.get_all_sources_selected_game(game_id, group, lutris_games)
                     installed_game = lutris_games.get((service_game["service"], service_game["appid"]))
 
                     if installed_game and installed_game.get("installed"):
-                        game = installed_game
+                        game = dict(installed_game)
                     else:
                         game = dict(service_game)
                         game["service_id"] = game["appid"]
                         game = self.combine_games(game, installed_game)
+
+                    game["_all_sources_group_id"] = game_id
+                    game["_all_sources_group"] = group
+                    game["_all_sources_selected"] = (service_game["service"], service_game["appid"])
                 else:
                     game = None
             elif self.service:
@@ -1622,26 +1649,26 @@ class LutrisWindow(Gtk.ApplicationWindow, DialogLaunchUIDelegate, DialogInstallU
             if game.get("service") and game.get("service_id")
         }
 
-        service_game = self.get_all_sources_primary_game(group, lutris_games)
+        service_game = self.get_all_sources_selected_game(game_id, group, lutris_games)
         service_id = service_game["service"]
         appid = service_game["appid"]
-    def on_game_activated(self, _view, game_id):
-        """Handles view activations (double click, enter press)"""
-        if self.filters.get("dynamic_category") == "all_sources":
-            self.activate_all_sources_game(game_id)
+
+        db_game = games_db.get_game_for_service(service_id, appid)
+        if db_game and db_game["installed"]:
+            game = Game(db_game["id"])
+            game.launch(launch_ui_delegate=self)
             return
 
-        if self.service:
-            logger.debug("Looking up %s game %s", self.service.id, game_id)
-            db_game = games_db.get_game_for_service(self.service.id, game_id)
+        if service_id not in services.SERVICES:
+            logger.error("Unable to install game from unknown service %s", service_id)
+            return
 
-            if db_game and db_game["installed"]:
-                game_id = db_game["id"]
-            else:
-                game_id = self.service.install_by_id(game_id)
+        service = services.SERVICES[service_id]()
+        logger.debug("Looking up %s game %s from All Sources", service.id, appid)
+        new_game_id = service.install_by_id(appid)
 
-        if game_id:
-            game = Game(game_id)
+        if new_game_id:
+            game = Game(new_game_id)
             if game.is_installed:
                 game.launch(launch_ui_delegate=self)
             else:

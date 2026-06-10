@@ -86,6 +86,9 @@ class GameBar(Gtk.Box):
         self.play_button = self.get_play_button(game_actions)
         hbox.pack_start(self.play_button, False, False, 0)
 
+        source_selector = self.get_all_sources_source_selector()
+        hbox.pack_start(source_selector, False, False, 0)
+
         hbox.pack_start(self.get_runner_button(), False, False, 0)
         hbox.pack_start(self.get_platform_label(), False, False, 0)
         if self.game.lastplayed:
@@ -180,6 +183,51 @@ class GameBar(Gtk.Box):
         platform_label.set_markup(_("Platform:\n<b>%s</b>") % platform)
         platform_label.set_property("ellipsize", Pango.EllipsizeMode.END)
         return platform_label
+
+    def get_all_sources_source_selector(self):
+        """Return a source selector for deduplicated All Sources entries."""
+        group = self.db_game.get("_all_sources_group")
+        group_id = self.db_game.get("_all_sources_group_id")
+        selected = self.db_game.get("_all_sources_selected")
+
+        if not group or not group_id:
+            return Gtk.Box()
+
+        box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6, visible=True)
+
+        label = Gtk.Label(label=_("Source:"), visible=True)
+        label.set_alignment(0, 0.5)
+        box.pack_start(label, False, False, 0)
+
+        combo = Gtk.ComboBoxText(visible=True)
+
+        for game in group:
+            service_id = game["service"]
+            appid = game["appid"]
+            service_class = services.SERVICES.get(service_id)
+            service_name = service_class().name if service_class else service_id
+            combo_id = f"{service_id}:{appid}"
+
+            combo.append(combo_id, service_name)
+
+        if selected:
+            combo.set_active_id(f"{selected[0]}:{selected[1]}")
+        else:
+            combo.set_active(0)
+
+        combo.connect("changed", self.on_all_sources_source_changed, group_id)
+        box.pack_start(combo, False, False, 0)
+
+        return box
+
+    def on_all_sources_source_changed(self, combo, group_id):
+        """Handle source selection changes for deduplicated All Sources entries."""
+        active_id = combo.get_active_id()
+        if not active_id or ":" not in active_id:
+            return
+
+        service_id, appid = active_id.split(":", 1)
+        self.window.set_all_sources_selected_game(group_id, service_id, appid)
 
     def get_playtime_label(self):
         """Return the label containing the playtime info"""
